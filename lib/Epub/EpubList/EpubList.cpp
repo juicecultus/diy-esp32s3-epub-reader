@@ -68,9 +68,9 @@ bool EpubList::load(const char *path)
   }
   DIR *dir;
   struct dirent *ent;
-  if ((dir = opendir(path)) != NULL)
+  if ((dir = opendir(path)) != nullptr)
   {
-    while ((ent = readdir(dir)) != NULL)
+    while ((ent = readdir(dir)) != nullptr)
     {
       ESP_LOGD(TAG, "Found file: %s", ent->d_name);
       // ignore any hidden files starting with "." and any directories
@@ -167,9 +167,7 @@ bool EpubList::load(const char *path)
       delete epub;
     }
     closedir(dir);
-    std::sort(
-        state.epub_list,
-        state.epub_list + state.num_epubs,
+    std::ranges::sort(std::span(state.epub_list, state.num_epubs),
         [](const EpubListItem &a, const EpubListItem &b)
         {
           return strcmp(a.title, b.title) < 0;
@@ -231,6 +229,8 @@ void EpubList::render()
   {
     return;
   }
+  // Ensure the cache directory exists.
+  ensure_cache_dir();
 
   int bottom_bar_height = EPUB_LIST_BOTTOM_BAR_HEIGHT;
   int content_height = page_height;
@@ -275,7 +275,8 @@ void EpubList::render()
     int cell_width = page_width / EPUB_GRID_COLUMNS;
     int cell_height = content_height / EPUB_GRID_ROWS;
     ESP_LOGD(TAG, "Grid cell size is %dx%d", cell_width, cell_height);
-    for (int i = start_index; i < start_index + items_per_page && i < state.num_epubs; i++)
+    int end_index = std::min(start_index + items_per_page, state.num_epubs);
+    for (int i : std::views::iota(start_index, end_index))
     {
       int index_in_page = i - start_index;
       int row = index_in_page / EPUB_GRID_COLUMNS;
@@ -306,9 +307,46 @@ void EpubList::render()
         size_t image_data_size = 0;
         uint8_t *image_data = nullptr;
 
-        if (state.epub_list[i].cover_path[0] != '\0')
+        // Check if the cover image is cached.
+          if (state.epub_list[i].cover_path[0] != '\0')
         {
-          image_data = epub.get_item_contents(state.epub_list[i].cover_path, &image_data_size);
+          std::string cache_path = get_cache_path(state.epub_list[i].path);
+          struct stat st;
+          std::vector<uint8_t> image_buffer;
+          if (stat(cache_path.c_str(), &st) == 0)
+          {
+             FILE *f = fopen(cache_path.c_str(), "rb");
+             if (f)
+             {
+               fseek(f, 0, SEEK_END);
+               image_data_size = ftell(f);
+               fseek(f, 0, SEEK_SET);
+               image_buffer.resize(image_data_size);
+               image_data = image_buffer.data();
+               if (image_data)
+               {
+                 fread(image_data, 1, image_data_size, f);
+               }
+               fclose(f);
+             }
+          }
+
+          if (!image_data)
+          {
+            image_buffer = epub.get_item_contents_as_vector(state.epub_list[i].cover_path);
+            image_data = image_buffer.data();
+            image_data_size = image_buffer.size();
+            // Cache the cover image.
+            if (image_data && image_data_size > 0)
+            {
+               FILE *f = fopen(cache_path.c_str(), "wb");
+               if (f)
+               {
+                 fwrite(image_data, 1, image_data_size, f);
+                 fclose(f);
+               }
+            }
+          }
           bool can_render = false;
           if (image_data && image_data_size > 0)
           {
@@ -355,7 +393,8 @@ void EpubList::render()
             }
           }
         }
-        free(image_data);
+
+        // image_buffer goes out of scope and frees memory
         // Yield briefly while rendering a page of covers so the main
         // task does not starve the watchdog when decoding many JPEGs.
         vTaskDelay(1);
@@ -395,7 +434,8 @@ void EpubList::render()
     int cell_height = content_height / EPUB_LIST_ITEMS_PER_PAGE;
     ESP_LOGD(TAG, "Cell height is %d", cell_height);
     int ypos = 0;
-    for (int i = start_index; i < start_index + EPUB_LIST_ITEMS_PER_PAGE && i < state.num_epubs; i++)
+    int end_index = std::min(start_index + EPUB_LIST_ITEMS_PER_PAGE, state.num_epubs);
+    for (int i : std::views::iota(start_index, end_index))
     {
       // do we need to draw a new page of items?
       if (current_page != state.previous_rendered_page)
@@ -412,9 +452,46 @@ void EpubList::render()
 
         bool needs_title_card = false;
 
+        // Load the cover image if it exists.
         if (state.epub_list[i].cover_path[0] != '\0')
         {
-          image_data = epub.get_item_contents(state.epub_list[i].cover_path, &image_data_size);
+          std::string cache_path = get_cache_path(state.epub_list[i].path);
+          struct stat st;
+          std::vector<uint8_t> image_buffer;
+          if (stat(cache_path.c_str(), &st) == 0)
+          {
+             FILE *f = fopen(cache_path.c_str(), "rb");
+             if (f)
+             {
+               fseek(f, 0, SEEK_END);
+               image_data_size = ftell(f);
+               fseek(f, 0, SEEK_SET);
+               image_buffer.resize(image_data_size);
+               image_data = image_buffer.data();
+               if (image_data)
+               {
+                 fread(image_data, 1, image_data_size, f);
+               }
+               fclose(f);
+             }
+          }
+
+          if (!image_data)
+          {
+            image_buffer = epub.get_item_contents_as_vector(state.epub_list[i].cover_path);
+            image_data = image_buffer.data();
+            image_data_size = image_buffer.size();
+
+            if (image_data && image_data_size > 0)
+            {
+               FILE *f = fopen(cache_path.c_str(), "wb");
+               if (f)
+               {
+                 fwrite(image_data, 1, image_data_size, f);
+                 fclose(f);
+               }
+            }
+          }
           bool can_render = false;
           if (image_data && image_data_size > 0)
           {
@@ -461,7 +538,8 @@ void EpubList::render()
             }
           }
         }
-        free(image_data);
+
+        // image_buffer frees memory
         // draw the title
         int text_xpos = image_xpos + image_width + PADDING;
         int text_ypos = ypos + PADDING / 2;
@@ -784,4 +862,26 @@ void EpubList::save_index(const char *index_path)
     }
   }
   fclose(fp);
+}
+
+std::string EpubList::get_cache_path(const char *epub_path)
+{
+  std::string s = epub_path;
+  for (size_t i = 0; i < s.length(); i++)
+  {
+    if (s[i] == '/')
+    {
+      s[i] = '_';
+    }
+  }
+  return "/fs/cache/" + s + ".raw";
+}
+
+void EpubList::ensure_cache_dir()
+{
+  struct stat st;
+  if (stat("/fs/cache", &st) != 0)
+  {
+    mkdir("/fs/cache", 0775);
+  }
 }

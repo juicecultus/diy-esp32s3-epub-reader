@@ -10,6 +10,7 @@
 
 #include <algorithm>
 
+#include <esp_timer.h>
 #include "PNGHelper.h"
 #include "Renderer.h"
 
@@ -32,8 +33,8 @@ void pngle_init_callback(pngle_t *pngle, uint32_t w, uint32_t h)
   helper->y_scale = 1.0f;
   if (w > 0 && h > 0)
   {
-    helper->x_scale = std::min(1.0f, static_cast<float>(helper->renderer->get_page_width()) / static_cast<float>(w));
-    helper->y_scale = std::min(1.0f, static_cast<float>(helper->renderer->get_page_height()) / static_cast<float>(h));
+    helper->x_scale = static_cast<float>(helper->target_width) / static_cast<float>(w);
+    helper->y_scale = static_cast<float>(helper->target_height) / static_cast<float>(h);
   }
 }
 
@@ -71,17 +72,15 @@ void pngle_draw_callback(pngle_t *pngle, uint32_t x, uint32_t y, uint32_t w, uin
     sy1 = sy0 + 1;
   }
 
-  for (int yy = sy0; yy < sy1; ++yy)
+  // Optimize: Use batch fill_rect instead of pixel-by-pixel
+  helper->renderer->fill_rect(sx0, sy0, sx1 - sx0, sy1 - sy0, gray8);
+
+  // Feed watchdog if needed (less frequently than per-pixel)
+  int64_t now = esp_timer_get_time();
+  if (now - helper->last_yield_time > 50000)
   {
-    if (yy != helper->last_y)
-    {
-      vTaskDelay(1);
-      helper->last_y = yy;
-    }
-    for (int xx = sx0; xx < sx1; ++xx)
-    {
-      helper->renderer->draw_pixel(xx, yy, gray8);
-    }
+    vTaskDelay(1);
+    helper->last_yield_time = now;
   }
 }
 
@@ -140,6 +139,9 @@ bool PNGHelper::render(const uint8_t *data, size_t data_size, Renderer *renderer
   this->renderer = renderer;
   this->y_pos = y_pos;
   this->x_pos = x_pos;
+  this->target_width = width;
+  this->target_height = height;
+  this->last_yield_time = esp_timer_get_time();
   this->last_y = -1;
   this->x_scale = 1.0f;
   this->y_scale = 1.0f;
@@ -204,8 +206,8 @@ bool PNGHelper::render(const uint8_t *data, size_t data_size, Renderer *renderer
   int rc = png.openRAM(const_cast<uint8_t *>(data), data_size, png_draw_callback);
   if (rc == PNG_SUCCESS)
   {
-    this->x_scale = std::min(1.0f, float(width) / float(png.getWidth()));
-    this->y_scale = std::min(1.0f, float(height) / float(png.getHeight()));
+    this->x_scale = float(width) / float(png.getWidth());
+    this->y_scale = float(height) / float(png.getHeight());
     this->last_y = -1;
     this->tmp_rgb565_buffer = (uint16_t *)malloc(png.getWidth() * 2);
 
